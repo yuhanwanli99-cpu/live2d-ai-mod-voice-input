@@ -756,3 +756,28 @@ fn command_run_sidecar_requires_url_and_existing_script() {
         .unwrap_err();
     assert!(err2.to_string().contains("/no/such/sidecar.py"), "{err2}");
 }
+
+#[test]
+fn sidecar_waiter_failure_reports_error_before_spawning() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let runtime = VoiceInputRuntime::new(
+        noop_services(),
+        serde_json::json!({
+            "sidecar_script": root.join("Cargo.toml"),
+            "sidecar_python": root.join("must-not-be-launched.exe"),
+        }),
+    );
+    let error = runtime
+        .run_sidecar_with_waiter(
+            &serde_json::json!({
+                "audio_path": root.join("fixtures/fake_zh.wav"),
+                "url": "http://127.0.0.1:18080/api/v1/voice/transcript",
+            }),
+            |_| Err(std::io::Error::other("线程配额测试")),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("线程配额测试"));
+    let state = runtime.sidecar.lock().unwrap();
+    assert_eq!(state.state, crate::sidecar::SidecarState::SpawnFailed);
+    assert_eq!(state.pid, None);
+}

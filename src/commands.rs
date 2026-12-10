@@ -230,6 +230,19 @@ impl VoiceInputRuntime {
     /// 另起后台线程 `wait()` 并把退出码 / stderr 尾巴写进
     /// [`sidecar::SidecarStatus`]，面板经 `state_json` 观察。
     pub fn run_sidecar(&self, args: &Value) -> Result<Value, ModError> {
+        self.run_sidecar_with_waiter(args, |wait| {
+            std::thread::Builder::new()
+                .name("voice-sidecar-wait".to_string())
+                .spawn(wait)
+                .map(|_| ())
+        })
+    }
+
+    pub(crate) fn run_sidecar_with_waiter(
+        &self,
+        args: &Value,
+        spawn_waiter: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    ) -> Result<Value, ModError> {
         // ① 音频：非空 + 存在 + 普通文件。
         let audio_raw = args.get("audio_path").and_then(Value::as_str).unwrap_or("");
         let audio = sidecar::validate_audio_path(audio_raw).map_err(ModError::Other)?;
@@ -298,45 +311,38 @@ impl VoiceInputRuntime {
         }
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::piped());
+        let (send, receive) = std::sync::mpsc::channel::<std::process::Child>();
+        let shared = std::sync::Arc::clone(&self.sidecar);
+        if let Err(error) = spawn_waiter(Box::new(move || {
+            let Ok(mut child) = receive.recv() else {
+                return;
+            };
+            let pid = child.id();
+            let tail = read_stderr_tail(&mut child);
+            let code = child.wait().ok().and_then(|status| status.code());
+            if let Ok(mut state) = shared.lock() {
+                if state.pid == Some(pid) {
+                    state.record_finish(code, &tail);
+                }
+            }
+        })) {
+            let reason = format!("无法创建 sidecar 等待线程：{error}");
+            self.apply_sidecar(|state| state.record_spawn_failed(&audio_display, &reason));
+            self.services.logger.warn(&reason);
+            return Err(ModError::Other(reason));
+        }
+
         match cmd.spawn() {
-            Ok(mut child) => {
+            Ok(child) => {
                 let pid = child.id();
-                self.apply_sidecar(|st| st.record_spawn(pid, &audio_display));
-                // 后台线程 wait：立刻返回，HTTP 线程绝不等 sidecar。
-                let shared = std::sync::Arc::clone(&self.sidecar);
-                let spawned = std::thread::Builder::new()
-                    .name("voice-sidecar-wait".to_string())
-                    .spawn(move || {
-                        const STDERR_TAIL_BYTES: usize = 8 * 1024;
-                        let mut tail = Vec::with_capacity(STDERR_TAIL_BYTES);
-                        if let Some(mut err) = child.stderr.take() {
-                            use std::io::Read;
-                            let mut chunk = [0; 4096];
-                            loop {
-                                match err.read(&mut chunk) {
-                                    Ok(0) => break,
-                                    Ok(count) => {
-                                        let excess =
-                                            (tail.len() + count).saturating_sub(STDERR_TAIL_BYTES);
-                                        tail.drain(..excess);
-                                        tail.extend_from_slice(&chunk[..count]);
-                                    }
-                                    Err(error)
-                                        if error.kind() == std::io::ErrorKind::Interrupted => {}
-                                    Err(_) => break,
-                                }
-                            }
-                        }
-                        let code = child.wait().ok().and_then(|s| s.code());
-                        if let Ok(mut st) = shared.lock() {
-                            st.record_finish(code, &String::from_utf8_lossy(&tail));
-                        }
-                    })
-                    .is_ok();
-                if !spawned {
-                    self.services
-                        .logger
-                        .warn("sidecar wait 线程创建失败；进程仍在跑，但退出码不会回写");
+                self.apply_sidecar(|state| state.record_spawn(pid, &audio_display));
+                if let Err(error) = send.send(child) {
+                    let mut child = error.0;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let reason = "sidecar 等待线程提前退出".to_string();
+                    self.apply_sidecar(|state| state.record_spawn_failed(&audio_display, &reason));
+                    return Err(ModError::Other(reason));
                 }
                 Ok(json!({
                     "spawned": true,
@@ -346,7 +352,7 @@ impl VoiceInputRuntime {
                     "url": url,
                     "transcriber": transcriber,
                     "python": python,
-                    "wait_thread": spawned,
+                    "wait_thread": true,
                 }))
             }
             Err(e) => {
@@ -372,4 +378,28 @@ impl VoiceInputRuntime {
             Err(poisoned) => f(&mut poisoned.into_inner()),
         }
     }
+}
+
+fn read_stderr_tail(child: &mut std::process::Child) -> String {
+    use std::io::Read;
+
+    const CAPACITY: usize = 8 * 1024;
+    let Some(mut stderr) = child.stderr.take() else {
+        return String::new();
+    };
+    let mut tail = Vec::with_capacity(CAPACITY);
+    let mut chunk = [0; 4096];
+    loop {
+        match stderr.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => {
+                let excess = (tail.len() + count).saturating_sub(CAPACITY);
+                tail.drain(..excess);
+                tail.extend_from_slice(&chunk[..count]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&tail).into_owned()
 }
