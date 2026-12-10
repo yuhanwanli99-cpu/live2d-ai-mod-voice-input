@@ -309,6 +309,8 @@ impl VoiceInputRuntime {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
+        // sidecar 不读语音 Mod 的协议输入。给 Python 独立的空输入句柄。
+        cmd.stdin(std::process::Stdio::null());
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::piped());
         let (send, receive) = std::sync::mpsc::channel::<std::process::Child>();
