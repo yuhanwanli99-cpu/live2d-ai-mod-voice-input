@@ -8,7 +8,7 @@ license = "AGPL-3.0-only"
 authors = ["Sakura Motion Project"]
 
 [dependencies]
-live2d-ai-mod-system = { path = "../../Live2D-Ai/crates/live2d-ai-mod-system" }
+live2d-ai-mod-system = { path = "../../Live2D-Ai/crates/live2d-ai-mod-system", features = ["process"] }
 serde_json = "1"
 log = "0.4"
 

@@ -395,6 +395,12 @@ impl ModRuntime for VoiceInputRuntime {
         command: &str,
         args: &serde_json::Value,
     ) -> Result<serde_json::Value, ModError> {
+        if command == "prepare_transcript" {
+            let text = args["text"].as_str().unwrap_or_default();
+            return Ok(
+                serde_json::json!({"text":prepare_transcript(text,&self.locale()).unwrap_or_default()}),
+            );
+        }
         self.dispatch_command(command, args)
     }
 }

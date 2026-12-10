@@ -1,0 +1,8 @@
+schema = 2
+id = "voice-input"
+name = "????"
+version = "0.3.1"
+api_version = 1
+kind = "process"
+entry = "live2d-ai-mod-voice-input.exe"
+protocol = "2"
