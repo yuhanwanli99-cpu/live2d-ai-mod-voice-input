@@ -462,8 +462,8 @@ fn selftest_reports_lock_state_and_resolved_script() {
     assert_eq!(v["wake_phrase_set"], serde_json::json!(true));
     assert_eq!(v["manual_enabled"], serde_json::json!(false));
     assert_eq!(
-        v["sidecar_script"],
-        serde_json::json!("/repo/docs/examples/voice-sidecar/voice_sidecar.py"),
+        std::path::Path::new(v["sidecar_script"].as_str().unwrap()),
+        std::path::Path::new("/repo/docs/examples/voice-sidecar/voice_sidecar.py"),
         "缺省脚本路径 = <config 目录>/docs/examples/voice-sidecar/voice_sidecar.py"
     );
     assert_eq!(v["sidecar_script_resolvable"], serde_json::json!(true));

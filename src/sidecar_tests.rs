@@ -86,8 +86,11 @@ fn validate_audio_path_rejects_missing_and_non_file() {
 fn resolve_sidecar_script_prefers_config_then_config_dir() {
     assert_eq!(resolve_sidecar_script(&serde_json::json!({}), ""), "");
     assert_eq!(
-        resolve_sidecar_script(&serde_json::json!({}), "/repo/live2d-ai.toml"),
-        "/repo/docs/examples/voice-sidecar/voice_sidecar.py"
+        std::path::PathBuf::from(resolve_sidecar_script(
+            &serde_json::json!({}),
+            "/repo/live2d-ai.toml"
+        )),
+        std::path::Path::new("/repo/docs/examples/voice-sidecar/voice_sidecar.py")
     );
     assert_eq!(
         resolve_sidecar_script(
