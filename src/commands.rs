@@ -291,6 +291,11 @@ impl VoiceInputRuntime {
         // ⑤ spawn：**逐参数**，绝不拼 shell 字符串。
         let mut cmd = std::process::Command::new(&argv[0]);
         cmd.args(&argv[1..]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
         cmd.stdout(std::process::Stdio::null());
         cmd.stderr(std::process::Stdio::piped());
         match cmd.spawn() {
@@ -302,14 +307,29 @@ impl VoiceInputRuntime {
                 let spawned = std::thread::Builder::new()
                     .name("voice-sidecar-wait".to_string())
                     .spawn(move || {
-                        let mut tail = String::new();
+                        const STDERR_TAIL_BYTES: usize = 8 * 1024;
+                        let mut tail = Vec::with_capacity(STDERR_TAIL_BYTES);
                         if let Some(mut err) = child.stderr.take() {
                             use std::io::Read;
-                            let _ = err.read_to_string(&mut tail);
+                            let mut chunk = [0; 4096];
+                            loop {
+                                match err.read(&mut chunk) {
+                                    Ok(0) => break,
+                                    Ok(count) => {
+                                        let excess =
+                                            (tail.len() + count).saturating_sub(STDERR_TAIL_BYTES);
+                                        tail.drain(..excess);
+                                        tail.extend_from_slice(&chunk[..count]);
+                                    }
+                                    Err(error)
+                                        if error.kind() == std::io::ErrorKind::Interrupted => {}
+                                    Err(_) => break,
+                                }
+                            }
                         }
                         let code = child.wait().ok().and_then(|s| s.code());
                         if let Ok(mut st) = shared.lock() {
-                            st.record_finish(code, &tail);
+                            st.record_finish(code, &String::from_utf8_lossy(&tail));
                         }
                     })
                     .is_ok();
